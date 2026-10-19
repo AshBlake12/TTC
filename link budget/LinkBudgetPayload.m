@@ -1,238 +1,300 @@
-% =========================================================================
-% Cubesat Downlink Link Budget - AD9364 @ 2.4 GHz, OQPSK
-% Ground station: Pilani, India (28.36 N, 75.60 E)
-% Rain model: ITU-R P.837 (rain rate) + P.839 (rain height) + P.838 (specific attenuation)
-% Transmitter specs from AD9364 datasheet (Analog Devices, Rev. C)
-%
-% CORRECTIONS APPLIED vs. original version:
-%   1. PA_output_dBm is now derived from P_tx_dBm + PA_gain_dB instead of
-%      a hardcoded value that matched neither the "no PA" nor "with PA"
-%      case described in the original comments.
-%   2. Output mismatch loss now switches between the AD9364's own S22
-%      (no-PA case) and the external PA's output S22 (PA case) - these
-%      are two different physical interfaces and were being conflated.
-%   3. Added an explicit feeder/cable loss term (PA/AD9364 -> antenna).
-%   4. ITU-R P.838 k/alpha are now computed by interpolating the actual
-%      Recommendation table (log-log for k, linear for alpha vs log f)
-%      instead of using hardcoded constants that didn't match 2.4 GHz.
-%   5. Eb/N0 requirement is now tied to a named, documented FEC scheme
-%      instead of a bare unexplained number.
-% =========================================================================
+
+
+
 clear; clc; close all;
 
-%% ------------------------- USER INPUTS ---------------------------------
-% Frequency and geometry
-f_Hz     = 2.4e9;           % [Hz] Downlink frequency (S-band / ISM)
-f_GHz    = f_Hz/1e9;        % [GHz] same, for rain-model lookups
-c        = 3e8;             % [m/s] Speed of light
-altitude = 450e3;           % [m] Orbit altitude (circular)
-min_elev = 5;               % [deg] Minimum elevation angle
 
-% Data volume
-image_size_MB   = 270;                          % [MB] Compressed image size
-image_size_bits = image_size_MB * 8 * 1e6;      % [bits]
+P.f_Hz          = 2.4e9;
+P.altitude      = 450e3;      % [m]
+P.min_elev      = 5;          % [deg]
+P.gs_lat        = 28.36;
+P.gs_lon        = 75.60;
+P.gs_height_km  = 0.30;
 
-% Pass duration
-pass_time = 600;            % [s] 10 minutes
+P.image_MB      = 270;
+P.pass_time     = 420;        % [s]
 
-% ---- Transmit chain (AD9364 + optional external PA) ---------------------
-P_tx_dBm          = 7.5;    % [dBm] AD9364 max output at 2.4 GHz (datasheet Table 1)
-use_PA            = true;   % true = external PA present, false = AD9364 drives antenna directly
-PA_gain_dB        = 12.5;   % [dB] External PA gain (ignored if use_PA = false)
-PA_output_S22_dB  = -12;    % [dB] External PA OUTPUT match -- get this from YOUR PA's datasheet,
-                             %      it has nothing to do with the AD9364's S22
-AD9364_S22_dB     = -10;    % [dB] AD9364 output S22 (datasheet Table 1) - used only if no PA
-cable_loss_dB     = 0.3;    % [dB] Feeder/connector loss between PA (or AD9364) and antenna
-G_tx_dBi          = 5;      % [dBi] Cubesat antenna gain
+P.AD9364_Pmax_dBm = 7.5;
 
-if use_PA
-    PA_output_dBm = P_tx_dBm + PA_gain_dB;   % derived, not hardcoded
-    output_S22_dB = PA_output_S22_dB;        % mismatch now happens at the PA's output
-    mismatch_src  = 'PA';
-else
-    PA_output_dBm = P_tx_dBm;
-    output_S22_dB = AD9364_S22_dB;           % mismatch happens at the AD9364's output
-    mismatch_src  = 'AD9364';
+
+PA_choice = 'SE2576L';        % 'SE2576L' | 'SKY66294'
+
+switch PA_choice
+    case 'SE2576L'   % Skyworks SE2576L, 2400-2500 MHz, QFN16 3x3, 5 V
+        PA.name      = 'Skyworks SE2576L';
+        PA.f_range   = [2400e6 2500e6];
+        PA.gain_dB   = 30;      % small-signal typ
+        PA.P1dB_dBm  = 32;
+        PA.Pin_max   = 12;      % abs max RF input
+        PA.Vcc       = 5.0;
+        PA.Pout_dBm  = 30;      % 2 dB below P1dB; fine for OQPSK
+        PA.PAE       = 0.27;    % estimate; 650 mA @ 29 dBm (CCK) => ~24 %
+        PA.PD_max_W  = NaN;     % not published: size the copper/thermal path
+        PA.thetaJC   = NaN;
+    case 'SKY66294'  % Skyworks SKY66294-11, 2000-2300 MHz (out of band at 2.4)
+        PA.name      = 'Skyworks SKY66294-11';
+        PA.f_range   = [2000e6 2300e6];
+        PA.gain_dB   = 35.5;
+        PA.P1dB_dBm  = 35;      % ~P3dB 36 dBm
+        PA.Pin_max   = 10;
+        PA.Vcc       = 5.0;
+        PA.Pout_dBm  = 30;
+        PA.PAE       = 0.42;
+        PA.PD_max_W  = 1.4;
+        PA.thetaJC   = 16.7;
+end
+P.T_case_C       = 60;
+
+
+P.cable_loss_dB  = 0.5;
+P.eff_tx         = 0.8;
+P.tx_ant_S11_dB  = -15;
+P.sc_point_err   = 10;        % [deg] attitude pointing error
+P.G_tx_fixed_dBi = 7.3;       % patch gain when mode = 'ground'
+
+
+P.D_dish         = 3;         % [m]
+P.eff_ground     = 0.55;
+P.gs_point_err   = 0.5;       % [deg]
+P.T_spill_K      = 30;
+P.pol_loss_dB    = 0.5;       % RHCP-RHCP; 3 dB if one end is linear
+
+
+LNA_choice = 'QPL9547x2';     % 'QPL9547x2' | 'NardaSLNA40' | 'KuhneLNA'
+
+% each row: {name, gain_dB (negative = loss), NF_dB, OP1dB_dBm}
+switch LNA_choice
+    case 'QPL9547x2'   % Qorvo QPL9547 x2, BPF between stages
+        rx_chain = { ...
+            'Feed + cable',   -0.3, 0.3,  Inf;
+            'QPL9547 #1',     19.0, 0.35, 22.7;
+            '2.4 GHz BPF',    -0.8, 0.8,  Inf;
+            'QPL9547 #2',     19.0, 0.35, 22.7};
+    case 'NardaSLNA40' % Narda-MITEQ SLNA-40-02000400-5P
+        rx_chain = { ...
+            'Feed + cable',   -0.3, 0.3,  Inf;
+            '2.4 GHz BPF',    -0.8, 0.8,  Inf;
+            'Narda SLNA-40',  40.0, 0.6,  5};
+    case 'KuhneLNA'    % Kuhne KU LNA 220240 A (rated to 2400 MHz only)
+        rx_chain = { ...
+            'Feed + cable',   -0.3, 0.3,  Inf;
+            'KU LNA 220240 A',58.0, 0.5,  19};
+end
+P.T_post_K       = 170;       % receiver after the chain (AD9364 Rx)
+
+% ---- Beamwidth -----------------------------------------------------------
+P.bw_cases       = [60 70];   % cases to report
+P.bw_sweep       = 30:1:90;   % for the plot
+P.mode           = 'tx';      % 'tx' : bw = CubeSat patch, Rx = dish
+                              % 'ground' : bw = ground antenna
+
+
+P.FEC            = 'ldpc_1_2';
+switch P.FEC
+    case 'uncoded',      P.EbN0_req = 10.5;
+    case 'conv_1_2',     P.EbN0_req = 4.5;
+    case 'concatenated', P.EbN0_req = 2.5;
+    case {'turbo_1_2','ldpc_1_2'}, P.EbN0_req = 1.0;
+end
+P.impl_loss_dB   = 2;
+P.margin_req_dB  = 3;         % what you call "closed"
+
+
+P.availability   = 99.9;
+P.pol_tilt       = 45;        % circular
+P.R001_fallback  = 50;        % [mm/h] only used if P.618 maps missing
+
+
+c      = physconst('LightSpeed');
+k_dB   = 10*log10(physconst('Boltzmann'));
+lambda = c/P.f_Hz;
+P.lambda = lambda;
+
+% --- band checks ---
+if P.f_Hz < PA.f_range(1) || P.f_Hz > PA.f_range(2)
+    warning('%s is rated %.0f-%.0f MHz; %.0f MHz is out of band.', ...
+        PA.name, PA.f_range/1e6, P.f_Hz/1e6);
 end
 
-S22_lin          = 10^(output_S22_dB/10);
-mismatch_loss_dB = -10*log10(1 - S22_lin);   % return-loss -> insertion-loss conversion
-
-% ---- Receiver / Ground station -------------------------------------------
-D_dish        = 3;          % [m] Ground dish diameter
-eff           = 0.55;       % Antenna aperture efficiency
-T_sys         = 150;        % [K] System noise temperature
-atm_loss_dB   = 0.5;        % [dB] Clear-sky atmospheric (gaseous) loss
-point_loss_dB = 0;          % [dB] Pointing loss
-
-% ---- Modulation and coding (CCSDS-compatible OQPSK) -----------------------
-% NOTE: CCSDS 133.0-B-2 (Space Packet Protocol) only defines packet framing
-% (APID, sequence count, 6-byte primary header) and performs NO error
-% correction of its own (see SPP Sec. 2.3.1). Channel coding is a
-% DIFFERENT CCSDS standard: CCSDS 131.0-B-6 (TM Synchronization and
-% Channel Coding). That document specifies the code structures below
-% (generator polynomials, block lengths, rates) but does NOT publish
-% Eb/N0-vs-BER performance curves - the dB figures here are general
-% literature/textbook estimates for BER=1e-6, NOT numbers taken from
-% CCSDS 131.0-B-6 itself. Replace them with your decoder's actual
-% published performance curve if you have one.
-%
-%   'uncoded'       ~10.5 dB   (no FEC at all)
-%   'conv_1_2'      ~4.5  dB   (CCSDS Sec 4.3: (7,1/2) convolutional, K=7)
-%   'concatenated'  ~2.5  dB   (CCSDS Sec 6: conv + Reed-Solomon (255,223))
-%   'turbo_1_2'     ~1.0  dB   (CCSDS Sec 7: Turbo code, rate 1/2)
-%   'ldpc_1_2'      ~1.0  dB   (CCSDS Sec 8.4: LDPC family, rate 1/2, k=4096)
-%
-% CCSDS 131.0-B-6 Sec 13.3 explicitly recommends the LDPC family for
-% high-data-rate, bandwidth-limited links using QPSK/OQPSK or higher
-% (>=2 coded symbols per modulation symbol) -- which is exactly this
-% link (LEO, OQPSK). Sec 13.2 says Turbo codes are better suited to
-% power-constrained links "beyond low-Earth orbit." That's why LDPC,
-% not Turbo or plain convolutional, is the default below.
-FEC_scheme = 'ldpc_1_2';
-
-switch FEC_scheme
-    case 'uncoded',      EbN0_req_dB = 10.5;
-    case 'conv_1_2',     EbN0_req_dB = 4.5;
-    case 'concatenated', EbN0_req_dB = 2.5;
-    case 'turbo_1_2',    EbN0_req_dB = 1.0;
-    case 'ldpc_1_2',     EbN0_req_dB = 1.0;
-    otherwise, error('Unknown FEC_scheme: %s', FEC_scheme);
-end
-impl_loss_dB = 2;           % [dB] Implementation loss (EVM, carrier leakage, filtering, etc.)
-
-% ---- Rain attenuation (ITU-R P.837 + P.839 + P.838) ------------------------
-use_itu_rain        = true;
-rain_fade_dB_manual = 5;    % fallback value, not used if use_itu_rain = true
-
-gs_lat = 28.36;             % Pilani, India
-gs_lon = 75.60;
-link_availability = 99.9;   % [%]
-polarization = 'circular';
-% ---------------------------------------------------------------------------
-
-%% ------------------------- COMPUTATIONS ------------------------------------
-lambda = c/f_Hz;
-
-% --- Geometry: slant range ---
+% --- geometry ---
 Re = 6371e3;
-theta_c = acosd(Re/(Re+altitude) * cosd(min_elev)) - min_elev;
-slant_range = sqrt((Re+altitude)^2 + Re^2 - 2*(Re+altitude)*Re*cosd(theta_c));
-slant_range_km = slant_range/1e3;
+theta_c = acosd(Re/(Re+P.altitude)*cosd(P.min_elev)) - P.min_elev;
+P.slant = sqrt((Re+P.altitude)^2 + Re^2 - 2*(Re+P.altitude)*Re*cosd(theta_c));
+P.L_fs  = fspl(P.slant, lambda);
 
-% --- Free-space path loss ---
-L_fs_dB = 20*log10(4*pi*slant_range/lambda);
+% --- PA operating point ---
+P_drive   = PA.Pout_dBm - PA.gain_dB;
+atten_AD  = P.AD9364_Pmax_dBm - P_drive;
+Pout_W    = 10^((PA.Pout_dBm-30)/10);
+Pin_W     = 10^((P_drive-30)/10);
+Pdc_W     = (Pout_W - Pin_W)/PA.PAE;
+Pdiss_W   = Pdc_W + Pin_W - Pout_W;
+Tj_C      = P.T_case_C + Pdiss_W*PA.thetaJC;
+if P_drive > PA.Pin_max, warning('PA overdriven.'); end
+if Pdiss_W > PA.PD_max_W, warning('PA dissipation over limit.'); end
+P.Pout_dBm = PA.Pout_dBm;
+P.mismatch = -10*log10(1 - 10^(P.tx_ant_S11_dB/10));
 
-% --- EIRP (now includes cable loss) ---
-EIRP_dBm = PA_output_dBm + G_tx_dBi - cable_loss_dB;
 
-% --- Ground antenna gain / G-over-T ---
-G_rx_dBi = 10*log10(eff * (pi*D_dish/lambda)^2);
-G_T_dB   = G_rx_dBi - 10*log10(T_sys);
+P.G_dish   = 10*log10(P.eff_ground*(pi*P.D_dish/lambda)^2);
+P.HPBW_gs  = 70*lambda/P.D_dish;
+P.Lpt_gs   = 12*(P.gs_point_err/P.HPBW_gs)^2;
 
-% --- Rain attenuation: ITU-R P.838 k/alpha via table interpolation ---
-if use_itu_rain
-    % ITU-R P.838 Table 1 (1-8 GHz range; extend the table before trusting
-    % results outside this range)
-    f_table      = [1        2       4       6       7       8      ];
-    kH_table     = [0.0000387 0.000154 0.000650 0.00175 0.00301 0.00454];
-    kV_table     = [0.0000352 0.000138 0.000591 0.00155 0.00265 0.00395];
-    alphaH_table = [0.912    0.963   1.121   1.308   1.332   1.327  ];
-    alphaV_table = [0.880    0.923   1.075   1.265   1.312   1.310  ];
 
-    if f_GHz < f_table(1) || f_GHz > f_table(end)
-        warning('f_GHz = %.2f is outside the tabulated 1-8 GHz range; extend the table before trusting this result.', f_GHz);
-    end
-
-    log_f  = log10(f_GHz);
-    log_ft = log10(f_table);
-    kH_f     = 10^interp1(log_ft, log10(kH_table), log_f, 'linear', 'extrap');
-    kV_f     = 10^interp1(log_ft, log10(kV_table), log_f, 'linear', 'extrap');
-    alphaH_f = interp1(log_ft, alphaH_table, log_f, 'linear', 'extrap');
-    alphaV_f = interp1(log_ft, alphaV_table, log_f, 'linear', 'extrap');
-
-    % Polarization tilt angle tau (deg): 0 = horizontal, 90 = vertical, 45 = circular
-    if strcmpi(polarization, 'circular')
-        tau = 45;
-    elseif strcmpi(polarization, 'horizontal')
-        tau = 0;
-    else
-        tau = 90;
-    end
-    theta = min_elev; % path elevation angle used in the general P.838 combination formula
-
-    k_rain     = (kH_f + kV_f + (kH_f - kV_f)*cosd(theta)^2*cosd(2*tau)) / 2;
-    alpha_rain = (kH_f*alphaH_f + kV_f*alphaV_f + ...
-                 (kH_f*alphaH_f - kV_f*alphaV_f)*cosd(theta)^2*cosd(2*tau)) / (2*k_rain);
-
-    % Rain height (ITU-R P.839 approximation) and rain-affected path length
-    h_R = 5.0 - 0.075*(gs_lat - 23);    % [km] valid for 23 <= lat < 60 (approximate model)
-    h_0 = 0;
-    L_s = (h_R - h_0) / sind(min_elev); % [km] slant path length through rain
-
-    % Point rain rate exceeded for (100 - availability)% of the year.
-    % NOTE: these are generic placeholder tiers, NOT looked up from the
-    % actual ITU-R P.837 rain map for Pilani's coordinates. For a rigorous
-    % design, query P.837 at gs_lat/gs_lon (e.g. via the ITU-Rpy package).
-    if link_availability >= 99.9
-        R = 25;   % mm/h
-    elseif link_availability >= 99.5
-        R = 15;
-    elseif link_availability >= 99
-        R = 8;
-    else
-        R = 0;
-    end
-
-    gamma_R      = k_rain * R^alpha_rain;  % [dB/km] specific attenuation
-    rain_fade_dB = gamma_R * L_s;          % [dB] total rain fade
-else
-    rain_fade_dB = rain_fade_dB_manual;
-    k_rain = NaN; alpha_rain = NaN;
+p = 100 - P.availability;
+try
+    cfg = p618Config('Frequency',P.f_Hz,'ElevationAngle',P.min_elev, ...
+        'Latitude',P.gs_lat,'Longitude',P.gs_lon, ...
+        'GasAnnualExceedance',p,'CloudAnnualExceedance',p, ...
+        'RainAnnualExceedance',p,'ScintillationAnnualExceedance',p, ...
+        'TotalAnnualExceedance',p,'PolarizationTiltAngle',P.pol_tilt, ...
+        'AntennaDiameter',P.D_dish,'AntennaEfficiency',P.eff_ground);
+    [pl,~,T_sky] = p618PropagationLosses(cfg,'StationHeight',P.gs_height_km);
+    A = [pl.Ag pl.Ac pl.Ar pl.As];  P.A_total = pl.At;
+    prop_src = 'ITU-R P.618';
+catch ME
+    % maps: https://www.mathworks.com/supportfiles/spc/P618/ITURP618v14DigitalMaps.tar.gz
+    warning('P.618 unavailable (%s). Using rainpl fallback.', ME.message);
+    h_R = 5.0 - 0.075*(P.gs_lat-23) + 0.36;
+    Ls  = (h_R - P.gs_height_km)/sind(P.min_elev)*1e3;
+    Ar  = rainpl(Ls, P.f_Hz, P.R001_fallback, P.min_elev, P.pol_tilt, p);
+    A   = [0.5 0 Ar 0];  P.A_total = sum(A);
+    T_sky = 275*(1-10^(-P.A_total/10)) + 2.7*10^(-P.A_total/10);
+    prop_src = 'fallback (rainpl)';
 end
 
-% --- Total other losses ---
-total_other_losses = atm_loss_dB + point_loss_dB + rain_fade_dB + mismatch_loss_dB;
-
-% --- Received C/N0 ---
-% C/N0 [dBHz] = EIRP[dBm] - FSPL[dB] + G/T[dB/K] + 198.6 - other_losses[dB]
-% (198.6 = 228.6 - 30: Boltzmann's constant term (-10*log10(k)=228.6 dBW/K/Hz),
-%  minus 30 dB to convert EIRP from dBW to dBm)
-C_N0_dB = EIRP_dBm - L_fs_dB + G_T_dB + 198.6 - total_other_losses;
-
-% --- Required data rate for one pass ---
-R_req = image_size_bits / pass_time;
-C_N0_req_dB = EbN0_req_dB + impl_loss_dB + 10*log10(R_req);
-
-% --- Margin ---
-margin_dB = C_N0_dB - C_N0_req_dB;
-
-% --- Maximum data rate at 0 dB margin ---
-R_max = 10^((C_N0_dB - (EbN0_req_dB + impl_loss_dB))/10);
-
-%% ------------------------- DISPLAY RESULTS ----------------------------------
-fprintf('================ LINK BUDGET RESULTS ================\n');
-fprintf('Ground station: Pilani, India (%.2f N, %.2f E)\n', gs_lat, gs_lon);
-fprintf('Frequency: %.2f GHz\n', f_GHz);
-fprintf('Slant range: %.1f km\n', slant_range_km);
-fprintf('Free-space path loss: %.2f dB\n', L_fs_dB);
-fprintf('AD9364 output power: %.2f dBm\n', P_tx_dBm);
-fprintf('PA in chain: %d (gain %.1f dB)\n', use_PA, PA_gain_dB);
-fprintf('PA/Tx output power: %.2f dBm\n', PA_output_dBm);
-fprintf('EIRP (after cable loss): %.2f dBm\n', EIRP_dBm);
-fprintf('Output mismatch loss (%s S22 = %.1f dB): %.3f dB\n', mismatch_src, output_S22_dB, mismatch_loss_dB);
-fprintf('Cable/feeder loss: %.2f dB\n', cable_loss_dB);
-fprintf('Rain model: k = %.5g, alpha = %.3f (interpolated at %.2f GHz)\n', k_rain, alpha_rain, f_GHz);
-fprintf('Rain fade: %.3f dB\n', rain_fade_dB);
-fprintf('Total other losses: %.3f dB\n', total_other_losses);
-fprintf('Received C/N0: %.2f dBHz\n', C_N0_dB);
-fprintf('FEC scheme: %s  (Eb/N0 req = %.1f dB)\n', FEC_scheme, EbN0_req_dB);
-fprintf('Required data rate for %d s pass: %.3f Mbps\n', pass_time, R_req/1e6);
-fprintf('Required C/N0: %.2f dBHz\n', C_N0_req_dB);
-fprintf('Link margin: %.2f dB\n', margin_dB);
-if margin_dB >= 0
-    fprintf('=> Link CLOSES with margin.\n');
-else
-    fprintf('=> Link DOES NOT close. Need more power/antenna gain/FEC, or a longer pass.\n');
+% --- receive chain cascade (Friis) ---
+G_lin = 1; Te = 0;
+for i = 1:size(rx_chain,1)
+    Ti = 290*(10^(rx_chain{i,3}/10) - 1);
+    Te = Te + Ti/G_lin;
+    G_lin = G_lin*10^(rx_chain{i,2}/10);
 end
-fprintf('Maximum data rate (0 dB margin): %.3f Mbps\n', R_max/1e6);
+Te          = Te + P.T_post_K/G_lin;
+P.G_chain   = 10*log10(G_lin);
+P.NF_casc   = 10*log10(1 + Te/290);
+P.T_sys     = T_sky + P.T_spill_K + Te;
+P.rx_chain  = rx_chain;
+
+
+P.R_req     = P.image_MB*8e6/P.pass_time;
+P.CN0_req   = P.EbN0_req + P.impl_loss_dB + 10*log10(P.R_req);
+P.k_dB      = k_dB;
+
+sep = repmat('=',1,66);
+fprintf('%s\n  3U CUBESAT DOWNLINK  |  %.3f GHz  |  mode = %s\n%s\n', sep, P.f_Hz/1e9, P.mode, sep);
+fprintf('  Slant range @ %2d deg elev   %8.1f km\n', P.min_elev, P.slant/1e3);
+fprintf('  Free-space path loss       %8.2f dB\n', P.L_fs);
+fprintf('  Propagation (%s)\n', prop_src);
+fprintf('     gas / cloud / rain / scint   %.2f / %.2f / %.2f / %.2f dB\n', A);
+fprintf('     total @ %.1f %% avail        %.2f dB,  T_sky %.1f K\n', P.availability, P.A_total, T_sky);
+fprintf('\n  HPA: %s\n', PA.name);
+fprintf('     AD9364 drive  %6.2f dBm  (%.1f dB Tx atten)\n', P_drive, atten_AD);
+fprintf('     Pout          %6.2f dBm  (%.2f W), %.1f dB below P1dB\n', PA.Pout_dBm, Pout_W, PA.P1dB_dBm-PA.Pout_dBm);
+fprintf('     DC / heat     %6.2f W (%.0f mA) / %.2f W', Pdc_W, Pdc_W/PA.Vcc*1e3, Pdiss_W);
+if ~isnan(Tj_C), fprintf(',  Tj %.0f C', Tj_C); end
+fprintf('\n\n  Rx chain: %s   ->  G %.1f dB, NF %.2f dB, T_sys %.1f K\n', LNA_choice, P.G_chain, P.NF_casc, P.T_sys);
+fprintf('  Ground dish %.1f m          %8.2f dBi (HPBW %.2f deg)\n', P.D_dish, P.G_dish, P.HPBW_gs);
+fprintf('\n  Required: %.3f Mbps, Eb/N0 %.1f dB (%s) -> C/N0 %.2f dBHz\n', ...
+        P.R_req/1e6, P.EbN0_req, P.FEC, P.CN0_req);
+
+
+rows = {'PA output (dBm)','Feeder loss (dB)','Mismatch loss (dB)', ...
+        'Tx antenna gain (dBi)','EIRP (dBm)','Free-space loss (dB)', ...
+        'Atmos + rain (dB)','Polarization loss (dB)','Pointing loss (dB)', ...
+        'Rx antenna gain (dBi)','T_sys (dBK)','G/T (dB/K)', ...
+        'C/N0 (dBHz)','C/N0 required (dBHz)','LINK MARGIN (dB)', ...
+        'Max data rate (Mbps)','Rx power at antenna (dBm)'};
+vals = zeros(numel(rows), numel(P.bw_cases));
+for j = 1:numel(P.bw_cases)
+    r = linkCalc(P.bw_cases(j), P);
+    vals(:,j) = [P.Pout_dBm; -P.cable_loss_dB; -P.mismatch; r.G_tx; r.EIRP; ...
+                 -P.L_fs; -P.A_total; -P.pol_loss_dB; -r.L_pt; r.G_rx; ...
+                 10*log10(P.T_sys); r.GT; r.CN0; P.CN0_req; r.margin; ...
+                 r.R_max/1e6; r.P_rx];
+end
+T = array2table(round(vals,2), 'RowNames', rows, ...
+    'VariableNames', compose('BW_%ddeg', P.bw_cases));
+fprintf('\n'); disp(T);
+
+
+fprintf('%s\n  LINK MARGIN BY BEAMWIDTH   (need >= %.0f dB)\n%s\n', sep, P.margin_req_dB, sep);
+for j = 1:numel(P.bw_cases)
+    m = vals(15,j);
+    if m >= P.margin_req_dB, s='CLOSES'; elseif m >= 0, s='MARGINAL'; else, s='FAILS'; end
+    fprintf('  %3d deg  ->  %+6.2f dB   %-8s  (max %.2f Mbps)\n', ...
+            P.bw_cases(j), m, s, vals(16,j));
+end
+fprintf('%s\n', sep);
+
+
+P_node = vals(17,1);
+for i = 1:size(rx_chain,1)
+    P_node = P_node + rx_chain{i,2};
+    if P_node > rx_chain{i,4} - 10
+        warning('%s output within 10 dB of P1dB.', rx_chain{i,1});
+    end
+end
+
+
+m_tx = arrayfun(@(b) linkCalc(b, setfield(P,'mode','tx')).margin,     P.bw_sweep);
+m_gs = arrayfun(@(b) linkCalc(b, setfield(P,'mode','ground')).margin, P.bw_sweep);
+
+figure('Name','Link margin vs beamwidth','Color','w','Position',[100 100 820 480]);
+hold on; grid on; box on;
+yl = [min([m_gs -5])-2, max(m_tx)+3];
+fill([P.bw_sweep(1) P.bw_sweep(end) P.bw_sweep(end) P.bw_sweep(1)], ...
+     [yl(1) yl(1) P.margin_req_dB P.margin_req_dB], [1 0.9 0.9], ...
+     'EdgeColor','none','FaceAlpha',0.6,'DisplayName','Below required margin');
+plot(P.bw_sweep, m_tx, 'LineWidth',2.2, 'DisplayName', ...
+     sprintf('BW = CubeSat patch, Rx = %.1f m dish', P.D_dish));
+plot(P.bw_sweep, m_gs, '--','LineWidth',2.2, 'DisplayName', ...
+     sprintf('BW = ground antenna, Tx = %.1f dBi patch', P.G_tx_fixed_dBi));
+yline(P.margin_req_dB, 'r-', sprintf('%.0f dB required', P.margin_req_dB), ...
+      'LineWidth',1.2,'HandleVisibility','off','LabelHorizontalAlignment','left');
+yline(0, 'k:', 'HandleVisibility','off');
+for b = P.bw_cases
+    for mm = {m_tx, m_gs}
+        v = interp1(P.bw_sweep, mm{1}, b);
+        plot(b, v, 'ko','MarkerFaceColor','k','HandleVisibility','off');
+        text(b+1, v+0.8, sprintf('%d^\\circ: %+.1f dB', b, v), 'FontWeight','bold');
+    end
+end
+ylim(yl); xlim(P.bw_sweep([1 end]));
+xlabel('Half-power beamwidth (deg)'); ylabel('Link margin (dB)');
+title(sprintf('%s + %s  |  %.2f GHz, %d^\\circ elev, %.2f Mbps', ...
+      PA.name, LNA_choice, P.f_Hz/1e9, P.min_elev, P.R_req/1e6), 'Interpreter','tex');
+legend('Location','northeast');
+
+% --- budget waterfall for the reported cases ---
+figure('Name','Budget breakdown','Color','w','Position',[150 150 820 420]);
+labels = {'EIRP','FSPL','Atmos','Pol','Point','G/T','-k','C/N0 req'};
+for j = 1:numel(P.bw_cases)
+    subplot(1, numel(P.bw_cases), j);
+    contrib = [vals(5,j)-30, vals(6,j), vals(7,j), vals(8,j), vals(9,j), ...
+               vals(12,j), -P.k_dB, -P.CN0_req];
+    bar(categorical(labels, labels), contrib);
+    grid on;
+    title(sprintf('%d^\\circ  ->  margin %+.2f dB', P.bw_cases(j), vals(15,j)));
+    ylabel('dB');
+end
+
+
+function r = linkCalc(bw, P)
+    if strcmpi(P.mode, 'tx')
+        r.G_tx = 10*log10(P.eff_tx*(70*pi/bw)^2);
+        r.G_rx = P.G_dish;
+        r.L_pt = 12*(P.sc_point_err/bw)^2 + P.Lpt_gs;
+    else
+        r.G_tx = P.G_tx_fixed_dBi;
+        r.G_rx = 10*log10(P.eff_ground*(70*pi/bw)^2);
+        r.L_pt = 12*(P.gs_point_err/bw)^2;
+    end
+    r.EIRP   = P.Pout_dBm - P.cable_loss_dB - P.mismatch + r.G_tx;
+    r.GT     = r.G_rx - 10*log10(P.T_sys);
+    L_misc   = P.A_total + P.pol_loss_dB + r.L_pt;
+    r.CN0    = (r.EIRP - 30) - P.L_fs - L_misc + r.GT - P.k_dB;
+    r.margin = r.CN0 - P.CN0_req;
+    r.R_max  = 10^((r.CN0 - P.EbN0_req - P.impl_loss_dB)/10);
+    r.P_rx   = r.EIRP - P.L_fs - L_misc + r.G_rx;
+end

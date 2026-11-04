@@ -11,7 +11,7 @@ P.gs_lat        = 28.36;
 P.gs_lon        = 75.60;
 P.gs_height_km  = 0.30;
 
-P.image_MB      = 270;
+P.image_MB      = 116;        % updated according to TTC-Paylod Req sheet (0.92 Gb = 116 MB)
 P.pass_time     = 420;        % [s]
 
 P.AD9364_Pmax_dBm = 7.5;
@@ -53,7 +53,7 @@ P.sc_point_err   = 10;        % [deg] attitude pointing error
 P.G_tx_fixed_dBi = 7.3;       % patch gain when mode = 'ground'
 
 
-P.D_dish         = 3;         % [m]
+P.D_dish         = 1;         % [m] changed from 1m to 3m
 P.eff_ground     = 0.55;
 P.gs_point_err   = 0.5;       % [deg]
 P.T_spill_K      = 30;

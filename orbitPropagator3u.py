@@ -571,7 +571,7 @@ def print_static_uplink_report(h_km=450.0, sf=LORA_SF_DEFAULT):
         )
 
 
-def print_ic_passes(ic, passes, sim_days=7, max_rows=10, sf=LORA_SF_DEFAULT):
+def print_ic_passes(ic, passes, sim_days=7, max_rows=None, sf=LORA_SF_DEFAULT):
     """Print 7-day Pilani pass summary and detailed pass table for one IC."""
     hdr = (
         f"{'#':>2} | {'AOS':<9} | {'Dur':>6} | {'MaxEl':>6} | {'Az R->S':>11} | "
@@ -613,7 +613,8 @@ def print_ic_passes(ic, passes, sim_days=7, max_rows=10, sf=LORA_SF_DEFAULT):
     print()
     print(hdr)
     print("-" * width)
-    for idx, p in enumerate(passes[:max_rows], start=1):
+    rows = passes if max_rows is None else passes[:max_rows]
+    for idx, p in enumerate(rows, start=1):
         print(
             f"{idx:2d} | {fmt_epoch(p['start_s']):<9} | {p['dur_s']/60:4.1f} m | "
             f"{p['max_el_deg']:5.1f}d | {p['az_rise']:4.0f}->{p['az_set']:4.0f}d | "
@@ -621,7 +622,7 @@ def print_ic_passes(ic, passes, sim_days=7, max_rows=10, sf=LORA_SF_DEFAULT):
             f"{p['min_margin_db']:+5.1f}..{p['max_margin_db']:+5.1f}dB | "
             f"{p['min_margin_rfi_db']:+6.1f}dB"
         )
-    if len(passes) > max_rows:
+    if max_rows is not None and len(passes) > max_rows:
         print(f"... ({len(passes) - max_rows} additional passes omitted; increase max_rows to show all)")
 
 
@@ -636,7 +637,7 @@ def main():
     summary_rows = []
     for ic in INITIAL_CONDITIONS:
         passes = find_passes(ic, sim_days=sim_days, dt_s=dt_s, sf=LORA_SF_DEFAULT)
-        print_ic_passes(ic, passes, sim_days=sim_days, max_rows=10, sf=LORA_SF_DEFAULT)
+        print_ic_passes(ic, passes, sim_days=sim_days, sf=LORA_SF_DEFAULT)
         if passes:
             summary_rows.append((
                 ic["name"][:4],
